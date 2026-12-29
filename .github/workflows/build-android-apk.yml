@@ -1,0 +1,116 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "APK build variant"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build PaperLens APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35 & Build Tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Inject google-services.json from GitHub Secret (if configured)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Injecting Firebase app/google-services.json from secret..."
+            FIRST_CHAR="$(printf '%s' "$GOOGLE_SERVICES_JSON" | cut -c1)"
+            if [ "$FIRST_CHAR" = "{" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > app/google-services.json
+            fi
+          elif [ -f app/google-services.json ]; then
+            echo "Using committed app/google-services.json."
+          else
+            echo "::warning::No app/google-services.json found. Building APK with Firebase plugin skipped (use Direct Gemini API Key in Settings or add secret GOOGLE_SERVICES_JSON and re-run)."
+          fi
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Determine Gradle build task
+        id: variant
+        run: |
+          if [ "${{ github.event.inputs.build_type }}" = "release" ]; then
+            echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "apk_dir=app/build/outputs/apk/release" >> "$GITHUB_OUTPUT"
+          else
+            echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "apk_dir=app/build/outputs/apk/debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK with Gradle
+        run: gradle :app:${{ steps.variant.outputs.task }} --no-daemon --stacktrace
+
+      - name: Prepare named APK file
+        id: apk
+        run: |
+          SRC="$(find ${{ steps.variant.outputs.apk_dir }} -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$SRC" ]; then
+            echo "::error::No APK produced in ${{ steps.variant.outputs.apk_dir }}"
+            exit 1
+          fi
+          DEST="PaperLens-${{ steps.variant.outputs.mode }}.apk"
+          cp "$SRC" "$DEST"
+          ls -lh "$DEST"
+          echo "file=$DEST" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperLens-${{ steps.variant.outputs.mode }}-apk
+          path: ${{ steps.apk.outputs.file }}
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release (on main push or tag)
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('PaperLens {0}', github.ref_name) || 'PaperLens Latest Build' }}
+          body: |
+            Automated Android APK build of **PaperLens** (Firebase AI Logic + Research PDF Reader with evidence highlighting).
+
+            - Install **`${{ steps.apk.outputs.file }}`** on any Android 8.0+ (API 26+) device.
+            - If Firebase was linked via `GOOGLE_SERVICES_JSON`, AI features work out of the box.
+            - Otherwise, open **Settings -> API Key** to use a Gemini API key directly.
+          files: ${{ steps.apk.outputs.file }}
+          make_latest: "true"

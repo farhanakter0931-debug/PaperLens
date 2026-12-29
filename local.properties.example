@@ -1,0 +1,7 @@
+# Copy this file to local.properties (which is gitignored) and fill in your paths/keys.
+# Android Studio automatically sets sdk.dir when you open the project.
+# sdk.dir=C:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
+
+# Optional: pre-fill a Gemini API key at build time (you can also enter it in the app Settings screen).
+# Get a key from https://aistudio.google.com/apikey
+GEMINI_API_KEY=
